@@ -38,6 +38,7 @@ const els = {
     dumpPath: document.getElementById('dumpPath'),
     updatedAt: document.getElementById('updatedAt'),
     pkgInput: document.getElementById('pkgInput'),
+    dumpPathInput: document.getElementById('dumpPathInput'),
     packageList: document.getElementById('packageList'),
     includeSystem: document.getElementById('includeSystem'),
     appCount: document.getElementById('appCount'),
@@ -54,7 +55,7 @@ const els = {
 };
 
 let busy = false;
-let currentConfig = { enabled: false, package: '', source: 'default' };
+let currentConfig = { enabled: false, package: '', dumpPath: '', source: 'default' };
 
 function setBanner(kind, text) {
     els.banner.className = 'banner ' + kind;
@@ -75,6 +76,21 @@ function validatePackage(value) {
     if (!pkg || pkg.length > MAX_PACKAGE_LENGTH) return null;
     if (!PACKAGE_RE.test(pkg)) return null;
     return pkg;
+}
+
+function validateDumpPath(value) {
+    const path = String(value || '');
+    if (path.length > 1024) return null;
+    if (path && path[0] !== '/') return null;
+    if (path.includes('"') || path.includes('\\')) return null;
+    for (const ch of path) {
+        const code = ch.charCodeAt(0);
+        if (code < 0x20 || code === 0x7f) return null;
+    }
+    if (path.includes('/../') || path.startsWith('/../') || path.endsWith('/..')) {
+        return null;
+    }
+    return path;
 }
 
 function execWith(activeBridge, command) {
@@ -129,12 +145,17 @@ function renderConfig(cfg) {
     const pkg = cfg.package || '';
     const updated = Number(cfg.updatedAt);
 
+    const custom = cfg.dumpPath || '';
+    const effective = custom || (pkg ? `/data/data/${pkg}/files/dump.cs` : '');
     els.currentPackage.textContent = pkg || '—';
     els.currentSource.textContent = SOURCE_LABELS[cfg.source] || cfg.source || 'unknown';
-    els.dumpPath.textContent = pkg ? `/data/data/${pkg}/files/dump.cs` : '—';
+    els.dumpPath.textContent = effective || '—';
     els.updatedAt.textContent = Number.isFinite(updated) && updated > 0
         ? new Date(updated * 1000).toLocaleString()
         : '—';
+    if (document.activeElement !== els.dumpPathInput) {
+        els.dumpPathInput.value = custom;
+    }
 
     if (cfg.error) {
         setBanner('error', `Config error: ${cfg.error}`);
@@ -237,6 +258,7 @@ function setBusy(value) {
     els.saveTarget.disabled = value;
     els.disableTarget.disabled = value;
     els.refreshList.disabled = value;
+    els.dumpPathInput.disabled = value;
     els.forceStop.disabled = value || !currentConfig.package;
 }
 
@@ -249,16 +271,27 @@ async function saveTarget() {
         return;
     }
 
+    const dumpPath = validateDumpPath(els.dumpPathInput.value);
+    if (dumpPath === null) {
+        setMessage('Invalid dump path. Use an absolute path such as ' +
+            '/sdcard/Download/dump.cs, or leave empty for the default ' +
+            '/data/data/<package>/files/dump.cs.', 'error');
+        els.dumpPathInput.focus();
+        return;
+    }
+
     setBusy(true);
     setMessage(`Saving ${pkg}...`, 'busy');
     try {
-        const res = await runScript(['set', pkg]);
+        const res = await runScript(['set', pkg, dumpPath]);
         if (res.errno !== 0) {
             throw new Error(res.stderr.trim() || 'set failed');
         }
         await loadConfig();
         await loadPackages();
-        setMessage(`Target saved to ${pkg}. Force-stop the game and cold-start it.`, 'ok');
+        const destination = dumpPath || `/data/data/${pkg}/files/dump.cs`;
+        setMessage(`Target saved to ${pkg}. Dump: ${destination} ` +
+            'Force-stop the game and cold-start it.', 'ok');
     } catch (error) {
         setMessage(`Failed to save target: ${error.message || error}`, 'error');
     } finally {
@@ -321,6 +354,7 @@ async function forceStopTarget() {
 function showNoBridge() {
     els.noBridge.classList.remove('hidden');
     els.pkgInput.disabled = true;
+    els.dumpPathInput.disabled = true;
     els.includeSystem.disabled = true;
     els.saveTarget.disabled = true;
     els.refreshList.disabled = true;
@@ -329,6 +363,7 @@ function showNoBridge() {
 
     els.manualCommands.textContent = [
         `su -c 'sh ${FALLBACK_MODULE_DIR}/webui.sh set com.example.game'`,
+        `su -c 'sh ${FALLBACK_MODULE_DIR}/webui.sh set com.example.game /sdcard/Download/dump.cs'`,
         `su -c 'sh ${FALLBACK_MODULE_DIR}/webui.sh get'`,
         `su -c 'sh ${FALLBACK_MODULE_DIR}/webui.sh force-stop com.example.game'`,
         `su -c 'cat ${FALLBACK_MODULE_DIR}/config.json'`,

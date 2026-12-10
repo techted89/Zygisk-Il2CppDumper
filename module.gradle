@@ -3,7 +3,7 @@ ext {
     magiskModuleId = "zygisk_il2cppdumper"
     moduleName = "Il2CppDumper"
     moduleAuthor = "Perfare"
-    moduleDescription = "Runtime IL2CPP dump via Zygisk. Pick one target package in the KernelSU/APatch/FolkPatch WebUI."
-    moduleVersion = "v2.0.0"
-    moduleVersionCode = 200
+    moduleDescription = "Runtime IL2CPP dump via Zygisk. Pick one target package in the KernelSU/APatch/FolkPatch WebUI; optional custom dump path."
+    moduleVersion = "v2.1.0"
+    moduleVersionCode = 201
 }

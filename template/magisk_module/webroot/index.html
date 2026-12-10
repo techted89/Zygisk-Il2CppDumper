@@ -37,8 +37,8 @@
         </div>
         <p class="hint">
             The module reads the active config each time an app starts. After changing the target,
-            force-stop the game and cold-start it. The dump is written to the app's
-            <code>files/dump.cs</code>.
+            force-stop the game and cold-start it. By default the dump is written to the app's
+            <code>files/dump.cs</code>; set a custom path below if needed.
         </p>
     </section>
 
@@ -56,6 +56,17 @@
             </label>
             <span id="appCount" class="muted">—</span>
         </div>
+
+        <label for="dumpPathInput" class="label">Dump path (optional)</label>
+        <input id="dumpPathInput" type="text" inputmode="text" autocomplete="off"
+               autocapitalize="off" spellcheck="false"
+               placeholder="/sdcard/Download/il2cpp/dump.cs">
+        <p class="hint">
+            Leave empty for <code>/data/data/&lt;package&gt;/files/dump.cs</code>.
+            A trailing slash or an existing directory writes <code>dump.cs</code> inside it.
+            The path must be writable by the app (for example <code>/sdcard</code> or the
+            app's external files directory); the module does not create directories.
+        </p>
 
         <div class="actions">
             <button id="saveTarget" type="button" class="primary">Save target</button>

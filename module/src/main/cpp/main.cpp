@@ -54,7 +54,7 @@ public:
     void postAppSpecialize(const AppSpecializeArgs *) override {
         if (!enable_hack) return;
 
-        std::thread hack_thread(hack_prepare, game_data_dir.c_str(), data, length);
+        std::thread hack_thread(hack_prepare, game_data_dir, dump_path, data, length);
         hack_thread.detach();
     }
 
@@ -64,6 +64,7 @@ private:
 
     bool enable_hack = false;
     std::string game_data_dir;
+    std::string dump_path;
     void *data = nullptr;
     size_t length = 0;
 
@@ -85,6 +86,10 @@ private:
 
         enable_hack = true;
         game_data_dir = app_data_dir;
+        dump_path = target.dump_path;
+        if (!dump_path.empty()) {
+            LOGI("custom dump path: %s", dump_path.c_str());
+        }
 
         // On 32-bit x86/x86_64 the app may execute ARM code through a native
         // bridge; load the matching arm library from the module directory for

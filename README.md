@@ -3,7 +3,7 @@ Il2CppDumper with Zygisk, dump il2cpp data at runtime, can bypass protection, en
 
 中文说明请戳[这里](README.zh-CN.md)
 
-## Target app (v2.0.0+)
+## Target app (v2.1.0+)
 
 The module targets **exactly one Android package at runtime**. The target can be changed
 from the module WebUI (KernelSU / APatch / FolkPatch) or with a root shell, so you can switch the
@@ -15,11 +15,31 @@ dumped game without rebuilding the module.
 2. Open the module's **WebUI** page.
 3. Pick the app from the list (or type its package name) and tap **Save**.
 4. Force-stop the game and start it again. `dump.cs` is written to
-   `/data/data/<package>/files/dump.cs`.
+   `/data/data/<package>/files/dump.cs`; set a custom path below to change that.
 
 The page shows the current target, where it came from, the expected dump path and the
 last update time. It also supports **Disable** (stop injecting), **Reset** (remove the
 override so the compiled default applies), package list refresh and force-stop.
+
+#### Custom dump path
+
+The WebUI has an optional **Dump path** field. Leave it empty for the default
+`/data/data/<package>/files/dump.cs`; enter an absolute path to write the dump somewhere
+else. A trailing slash, or a path that names an existing directory, writes
+`<path>/dump.cs`; any other value is used as the exact file name. The parent directory must
+already exist and be writable by the app (for example `/sdcard` or the app's external files
+directory) — the module does not create directories. The WebUI rejects relative paths,
+quotes, backslashes, newlines, control characters, `..` segments and paths longer than 1024
+characters, and an invalid path disables the target instead of falling back.
+
+From a root shell:
+```sh
+su -c 'sh /data/adb/modules/zygisk_il2cppdumper/webui.sh set com.example.game /sdcard/Download/dump.cs'
+su -c 'sh /data/adb/modules/zygisk_il2cppdumper/webui.sh path com.example.game'
+```
+`path` prints the file that will actually be written (including the appended `dump.cs` for a
+directory). `set` without a path preserves the previous custom path; `set ... ''` clears it
+and returns to the default.
 
 > **FolkPatch/APatch note:** these managers use APM modules and do not ship Magisk-style
 > Zygisk. This module is a Zygisk module, so it needs a Zygisk provider (for example
@@ -40,6 +60,8 @@ the last line of multi-line output.
 
 ```sh
 su -c 'sh /data/adb/modules/zygisk_il2cppdumper/webui.sh set com.example.game'
+su -c 'sh /data/adb/modules/zygisk_il2cppdumper/webui.sh set com.example.game /sdcard/Download/dump.cs'
+su -c 'sh /data/adb/modules/zygisk_il2cppdumper/webui.sh path com.example.game'
 su -c 'sh /data/adb/modules/zygisk_il2cppdumper/webui.sh get'
 su -c 'sh /data/adb/modules/zygisk_il2cppdumper/webui.sh clear'   # disable target
 su -c 'sh /data/adb/modules/zygisk_il2cppdumper/webui.sh reset'   # remove override
@@ -57,7 +79,10 @@ not a general shell executor. Package names are validated and writes are atomic.
   module updates and is restored by `post-fs-data.sh`, `customize.sh` or `webui.sh sync`.
 
 ```json
-{"version":1,"enabled":true,"package":"com.example.game","updatedAt":1700000000,"updatedBy":"webui"}
+{"version":1,"enabled":true,"package":"com.example.game","dumpPath":"/sdcard/Download/dump.cs","updatedAt":1700000000,"updatedBy":"webui"}
+
+`dumpPath` is optional; an empty value (or an omitted key) means the default
+`/data/data/<package>/files/dump.cs`.
 ```
 
 Resolution order: valid `config.json` → legacy `target_package` (only when `config.json`
@@ -65,8 +90,10 @@ is absent) → compiled `GamePackageName` (a.k.a. `DEFAULT_PACKAGE_NAME`) in `ga
 
 Fail-closed: a missing, disabled or invalid config never injects into a different app.
 An invalid `config.json` disables the target for that launch (logged) instead of falling
-back. Only when neither `config.json` nor a valid legacy `target_package` exists does the
-compiled default apply.
+back. The same validation applies to `dumpPath`: relative paths, quotes, backslashes,
+control characters, `..` segments and over-long paths invalidate the whole config. Only when
+neither `config.json` nor a valid legacy `target_package` exists does the compiled default
+apply.
 
 Changing the target takes effect the next time the app starts (Zygisk `preAppSpecialize`).
 Force-stop the app first so an old process is not kept running.
@@ -75,7 +102,7 @@ Force-stop the app first so an old process is not kept running.
 
 - Run `:module:assembleRelease` (Gradle wrapper; JDK 17, Android SDK platform 32,
   build-tools 32.0.0, NDK 25.2.9519653). The zip is written to
-  `out/zygisk-il2cppdumper-v2.0.0-release.zip` and contains all
+  `out/zygisk-il2cppdumper-v2.1.0-release.zip` and contains all
   ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) plus `webroot/` and the helper
   scripts.
 - GitHub Actions: the optional `package_name` input is used only as the compiled default
@@ -106,7 +133,8 @@ g++ -std=c++20 -I module/src/main/cpp -Itests/stub \
    (or use KernelSU/APatch).
 2. Build/install the module.
 3. Set the target package (WebUI or shell, see above).
-4. Start the game; `dump.cs` appears in `/data/data/<package>/files/`.
+4. Start the game; `dump.cs` appears in the configured path
+   (default `/data/data/<package>/files/dump.cs`, or the custom path set above).
 
 ### Troubleshooting
 
@@ -120,5 +148,10 @@ g++ -std=c++20 -I module/src/main/cpp -Itests/stub \
 - **No `dump.cs`:** confirm `webui.sh get` shows the intended enabled package, force-stop and
   restart the game, and check the module/Zygisk logs. An invalid or disabled config is
   fail-closed and logs instead of dumping another app.
+- **No `dump.cs` at the expected path:** run `webui.sh path <package>` to see the resolved
+  file, then confirm the parent directory exists and is writable by the app. The module does
+  not create directories; use a path such as `/sdcard/Download` or the app's external files
+  directory. An invalid custom path is rejected (or makes the config invalid) rather than
+  silently falling back to the default.
 - **Invalid `config.json`:** fix or remove it and use `webui.sh reset` (or `sync` to restore
   the backup); the module will not fall back to another package.

@@ -74,6 +74,7 @@ void test_default_when_no_config() {
     CHECK(cfg.package == "com.example.game");
     CHECK(cfg.source == "default");
     CHECK(cfg.error.empty());
+    CHECK(cfg.dump_path.empty());
 }
 
 void test_valid_json_config() {
@@ -177,6 +178,7 @@ void test_legacy_valid() {
     CHECK(cfg.enabled);
     CHECK(cfg.package == "com.legacy.game");
     CHECK(cfg.source == "legacy");
+    CHECK(cfg.dump_path.empty());
 }
 
 void test_legacy_invalid() {
@@ -258,6 +260,74 @@ void test_package_validation() {
     CHECK(cfg.source == "config-invalid");
 }
 
+void test_valid_dump_path() {
+    auto dir = make_temp_dir("il2cpp-cfg-dumpok-");
+    write_file(dir / "config.json",
+               R"({"enabled":true,"package":"com.example.game","dumpPath":"/sdcard/Download/dump.cs"})");
+    auto cfg = load_dir(dir, "com.compiled.default");
+    CHECK(cfg.enabled);
+    CHECK(cfg.package == "com.example.game");
+    CHECK(cfg.dump_path == "/sdcard/Download/dump.cs");
+    CHECK(cfg.source == "config");
+}
+
+void test_valid_dump_path_directory_and_empty() {
+    auto dir = make_temp_dir("il2cpp-cfg-dumpdir-");
+    write_file(dir / "config.json",
+               R"({"enabled":true,"package":"com.example.game","dumpPath":"/sdcard/External/files/"})");
+    auto cfg = load_dir(dir, "com.compiled.default");
+    CHECK(cfg.enabled);
+    CHECK(cfg.dump_path == "/sdcard/External/files/");
+
+    write_file(dir / "config.json",
+               R"({"enabled":true,"package":"com.example.game","dumpPath":""})");
+    cfg = load_dir(dir, "com.compiled.default");
+    CHECK(cfg.enabled);
+    CHECK(cfg.dump_path.empty());
+}
+
+void test_invalid_dump_path_is_invalid() {
+    const char *invalid[] = {
+        R"("relative/path")",
+        R"("/sdcard/../etc/passwd")",
+        R"("/sdcard/a\"b")",
+        R"("/sdcard/a\\b")",
+        R"("/sdcard/a\nb")",
+        R"("/sdcard/\u0000x")",
+    };
+    for (const char *json : invalid) {
+        auto dir = make_temp_dir("il2cpp-cfg-dumpbad-");
+        write_file(dir / "config.json",
+                   std::string("{\"enabled\":true,\"package\":\"com.example.game\",\"dumpPath\":") +
+                   json + "}");
+        auto cfg = load_dir(dir, "com.compiled.default");
+        CHECK(!cfg.enabled);
+        CHECK(cfg.source == "config-invalid");
+        CHECK(cfg.error.find("dumpPath") != std::string::npos);
+    }
+
+    std::string long_path = "/" + std::string(1024, 'a');
+    auto dir = make_temp_dir("il2cpp-cfg-dumplong-");
+    write_file(dir / "config.json",
+               std::string("{\"enabled\":true,\"package\":\"com.example.game\",\"dumpPath\":\"") +
+               long_path + "\"}");
+    auto cfg = load_dir(dir, "com.compiled.default");
+    CHECK(!cfg.enabled);
+    CHECK(cfg.source == "config-invalid");
+}
+
+void test_disabled_config_clears_dump_path() {
+    auto dir = make_temp_dir("il2cpp-cfg-dumpdisabled-");
+    write_file(dir / "config.json",
+               R"({"enabled":false,"package":"","dumpPath":"/sdcard/x"})");
+    auto cfg = load_dir(dir, "com.compiled.default");
+    CHECK(!cfg.enabled);
+    CHECK(cfg.package.empty());
+    CHECK(cfg.dump_path.empty());
+    CHECK(cfg.source == "config");
+    CHECK(cfg.error.find("disabled") != std::string::npos);
+}
+
 void test_config_directory_errors_are_not_fallbacks() {
     auto dir = make_temp_dir("il2cpp-cfg-dir-");
     // config.json is a directory: reading it must fail closed, not use legacy.
@@ -288,6 +358,10 @@ int main() {
     test_no_valid_default_is_disabled();
     test_empty_default_is_disabled();
     test_package_validation();
+    test_valid_dump_path();
+    test_valid_dump_path_directory_and_empty();
+    test_invalid_dump_path_is_invalid();
+    test_disabled_config_clears_dump_path();
     test_config_directory_errors_are_not_fallbacks();
 
     std::fprintf(stderr, "%d checks, %d failures\n", checks, failures);

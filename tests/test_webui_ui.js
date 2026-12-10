@@ -14,9 +14,9 @@ const WEBUI_JS = fs.readFileSync(path.join(ROOT, 'template/magisk_module/webroot
 
 const IDS = [
     'banner', 'currentPackage', 'currentSource', 'dumpPath', 'updatedAt', 'pkgInput',
-    'packageList', 'includeSystem', 'appCount', 'saveTarget', 'refreshList',
-    'disableTarget', 'forceStop', 'message', 'activeConfig', 'backupConfig',
-    'modulePath', 'noBridge', 'manualCommands',
+    'dumpPathInput', 'packageList', 'includeSystem', 'appCount', 'saveTarget',
+    'refreshList', 'disableTarget', 'forceStop', 'message', 'activeConfig',
+    'backupConfig', 'modulePath', 'noBridge', 'manualCommands',
 ];
 
 function makeElement(id) {
@@ -67,11 +67,13 @@ function argsOf(command) {
 }
 
 function stdoutFor(config, packages, command) {
-    const [cmd, arg] = argsOf(command);
+    const args = argsOf(command);
+    const cmd = args[0];
     if (cmd === 'get') return JSON.stringify(config);
     if (cmd === 'set') {
         config.enabled = true;
-        config.package = arg || '';
+        config.package = args[1] || '';
+        config.dumpPath = args[2] || '';
         return JSON.stringify(config);
     }
     if (cmd === 'clear') {
@@ -139,7 +141,8 @@ async function waitFor(predicate, label, timeoutMs = 2000) {
     throw new Error(`Timed out waiting for ${label}`);
 }
 
-async function scenario(name, { config, packages, style, withPm, expectListJson }) {
+async function scenario(name, { config, packages, style, withPm, expectListJson,
+                             newDumpPath, expectDumpPath }) {
     const { elements, commands } = setup({ config, packages, style, withPm });
 
     await waitFor(
@@ -161,6 +164,11 @@ async function scenario(name, { config, packages, style, withPm, expectListJson 
     };
 
     if (initial.current !== config.package) throw new Error(`initial target ${initial.current}`);
+    const expectedInitialDump = config.dumpPath ||
+        (config.package ? `/data/data/${config.package}/files/dump.cs` : '');
+    if (elements.get('dumpPath').textContent !== expectedInitialDump) {
+        throw new Error(`initial dump path ${elements.get('dumpPath').textContent}, expected ${expectedInitialDump}`);
+    }
     if (initial.options !== packages.length) throw new Error(`expected ${packages.length} options, got ${initial.options}`);
     if (initial.usedListJson !== expectListJson) {
         throw new Error(`list-json used=${initial.usedListJson}, expected ${expectListJson}`);
@@ -169,6 +177,7 @@ async function scenario(name, { config, packages, style, withPm, expectListJson 
 
     // Save a new target through the UI button.
     elements.get('pkgInput').value = 'com.example.other';
+    if (newDumpPath !== undefined) elements.get('dumpPathInput').value = newDumpPath;
     elements.get('saveTarget').click('click');
     await waitFor(() => elements.get('currentPackage').textContent === 'com.example.other', 'saved target');
 
@@ -180,6 +189,21 @@ async function scenario(name, { config, packages, style, withPm, expectListJson 
         throw new Error('save through UI did not update the target');
     }
     if (!savedCommand) throw new Error('save did not invoke webui.sh set <package>');
+
+    if (expectDumpPath !== undefined) {
+        const saveCmd = commands.find(cmd => {
+            const args = argsOf(cmd);
+            return args[0] === 'set' && args[1] === 'com.example.other';
+        });
+        if (!saveCmd) throw new Error('save command not found');
+        const saveArgs = argsOf(saveCmd);
+        if (saveArgs[2] !== expectDumpPath) {
+            throw new Error(`expected dump path ${expectDumpPath}, got ${saveArgs[2]}`);
+        }
+        if (elements.get('dumpPath').textContent !== expectDumpPath) {
+            throw new Error(`displayed dump path ${elements.get('dumpPath').textContent}`);
+        }
+    }
 
     console.log(`ok - ${name}: target=${initial.current} packages=${initial.options} ` +
         `listJson=${initial.usedListJson} saved=${elements.get('currentPackage').textContent} ` +
@@ -211,6 +235,17 @@ async function scenario(name, { config, packages, style, withPm, expectListJson 
         style: 'callback',
         withPm: false,
         expectListJson: true,
+    });
+
+    await run('APatch sync bridge + custom dump path', {
+        config: { enabled: true, package: 'com.example.game', dumpPath: '',
+                  updatedAt: 1700000000, source: 'config' },
+        packages: ['com.foo', 'com.bar'],
+        style: 'sync',
+        withPm: true,
+        expectListJson: false,
+        newDumpPath: '/sdcard/Download/dump.cs',
+        expectDumpPath: '/sdcard/Download/dump.cs',
     });
 
     console.log(failures === 0 ? '\nAll UI scenarios passed.' : `\n${failures} UI scenario(s) failed.`);

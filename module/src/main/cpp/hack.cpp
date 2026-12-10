@@ -16,15 +16,23 @@
 #include <sys/mman.h>
 #include <linux/unistd.h>
 #include <array>
+#include <utility>
 
-void hack_start(const char *game_data_dir) {
+namespace {
+struct BridgeJob {
+    const char *game_data_dir;
+    const char *dump_path;
+};
+}  // namespace
+
+void hack_start(std::string game_data_dir, std::string dump_path) {
     bool load = false;
     for (int i = 0; i < 10; i++) {
         void *handle = xdl_open("libil2cpp.so", 0);
         if (handle) {
             load = true;
             il2cpp_api_init(handle);
-            il2cpp_dump(game_data_dir);
+            il2cpp_dump(game_data_dir.c_str(), dump_path.c_str());
             break;
         } else {
             sleep(1);
@@ -111,7 +119,8 @@ struct NativeBridgeCallbacks {
     void *(*loadLibraryExt)(const char *libpath, int flag, void *ns);
 };
 
-bool NativeBridgeLoad(const char *game_data_dir, int api_level, void *data, size_t length) {
+bool NativeBridgeLoad(std::string game_data_dir, std::string dump_path, int api_level,
+                      void *data, size_t length) {
     //TODO 等待houdini初始化
     sleep(5);
 
@@ -173,11 +182,12 @@ bool NativeBridgeLoad(const char *game_data_dir, int api_level, void *data, size
             }
             if (arm_handle) {
                 LOGI("arm handle %p", arm_handle);
+                BridgeJob job{game_data_dir.c_str(), dump_path.c_str()};
                 auto init = (void (*)(JavaVM *, void *)) callbacks->getTrampoline(arm_handle,
                                                                                   "JNI_OnLoad",
                                                                                   nullptr, 0);
                 LOGI("JNI_OnLoad %p", init);
-                init(vms, (void *) game_data_dir);
+                init(vms, &job);
                 return true;
             }
             close(fd);
@@ -186,15 +196,16 @@ bool NativeBridgeLoad(const char *game_data_dir, int api_level, void *data, size
     return false;
 }
 
-void hack_prepare(const char *game_data_dir, void *data, size_t length) {
+void hack_prepare(std::string game_data_dir, std::string dump_path, void *data,
+                  size_t length) {
     LOGI("hack thread: %d", gettid());
     int api_level = android_get_device_api_level();
     LOGI("api level: %d", api_level);
 
 #if defined(__i386__) || defined(__x86_64__)
-    if (!NativeBridgeLoad(game_data_dir, api_level, data, length)) {
+    if (!NativeBridgeLoad(game_data_dir, dump_path, api_level, data, length)) {
 #endif
-        hack_start(game_data_dir);
+        hack_start(std::move(game_data_dir), std::move(dump_path));
 #if defined(__i386__) || defined(__x86_64__)
     }
 #endif
@@ -203,8 +214,10 @@ void hack_prepare(const char *game_data_dir, void *data, size_t length) {
 #if defined(__arm__) || defined(__aarch64__)
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
-    auto game_data_dir = (const char *) reserved;
-    std::thread hack_thread(hack_start, game_data_dir);
+    auto job = *static_cast<const BridgeJob *>(reserved);
+    std::string game_data_dir(job.game_data_dir ? job.game_data_dir : "");
+    std::string dump_path(job.dump_path ? job.dump_path : "");
+    std::thread hack_thread(hack_start, std::move(game_data_dir), std::move(dump_path));
     hack_thread.detach();
     return JNI_VERSION_1_6;
 }

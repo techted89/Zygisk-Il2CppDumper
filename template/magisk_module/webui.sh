@@ -28,16 +28,19 @@ log() {
 
 usage() {
     cat >&2 <<EOF
-Usage: $0 {get|set <package>|clear|reset|sync|list [user|all|system]|list-json [user|all|system]|force-stop <package>|path <package>}
+Usage: $0 {get|set <package> [dump_path]|clear|reset|sync|list [user|all|system]|list-json [user|all|system]|force-stop <package>|path <package>}
 
-  get              print the active target as JSON
-  set <package>    enable and set one package (atomic)
+  get              print the active target as JSON (includes dumpPath)
+  set <package>    enable and set one package, keeping the current dump path
+  set <package> <dump_path>
+                   set one package and an optional absolute dump path
+                   (empty string clears the custom path and uses the default)
   clear            disable the target (writes enabled:false)
   reset            remove config files so the compiled default applies
   sync             copy the backup config into the module directory if needed
   list [type]      list installed packages (user|all|system; default user)
   force-stop <pkg> force-stop a package
-  path <package>   print the expected dump path
+  path <package>   print the effective dump path for a package
 EOF
 }
 
@@ -51,6 +54,31 @@ valid_package() {
     printf '%s' "$pkg" | grep -Eq '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$'
 }
 
+valid_dump_path() {
+    path="$1"
+    [ -z "$path" ] && return 0
+    [ "${#path}" -le 1024 ] || return 1
+    case "$path" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    case "$path" in
+        *'"'*) return 1 ;;
+        *\\*) return 1 ;;
+    esac
+    case "$path" in
+        *'
+'*) return 1 ;;
+    esac
+    if printf '%s' "$path" | grep -q '[[:cntrl:]]'; then
+        return 1
+    fi
+    case "/$path/" in
+        *"/../"*) return 1 ;;
+    esac
+    return 0
+}
+
 # Print a canonical JSON representation of a config file. Returns 1 when the
 # file is missing, not readable, or does not contain a valid package/enabled.
 json_from_file() {
@@ -58,6 +86,7 @@ json_from_file() {
     [ -f "$file" ] || return 1
 
     package=$(sed -n 's/.*"package"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -n 1)
+    dump_path=$(sed -n 's/.*"dumpPath"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -n 1)
     enabled=$(sed -n \
         -e 's/.*"enabled"[[:space:]]*:[[:space:]]*true.*/true/p' \
         -e 's/.*"enabled"[[:space:]]*:[[:space:]]*false.*/false/p' \
@@ -67,12 +96,14 @@ json_from_file() {
     [ -n "$enabled" ] || enabled=true
     if [ "$enabled" = "true" ]; then
         valid_package "$package" || return 1
+        valid_dump_path "$dump_path" || return 1
     else
         package=""
+        dump_path=""
     fi
 
-    printf '{"enabled":%s,"package":"%s","updatedAt":%s,"source":"file"}\n' \
-        "$enabled" "$package" "${updated:-0}"
+    printf '{"enabled":%s,"package":"%s","dumpPath":"%s","updatedAt":%s,"source":"file"}\n' \
+        "$enabled" "$package" "$dump_path" "${updated:-0}"
 }
 
 # write_atomic <file> <mode> <content>
@@ -105,8 +136,9 @@ write_config() {
     file="$1"
     enabled="$2"
     package="$3"
-    mode="${4:-0644}"
-    content="{\"version\":1,\"enabled\":$enabled,\"package\":\"$package\",\"updatedAt\":$(date +%s 2>/dev/null || echo 0),\"updatedBy\":\"webui\"}"
+    dump_path="$4"
+    mode="${5:-0644}"
+    content="{\"version\":1,\"enabled\":$enabled,\"package\":\"$package\",\"dumpPath\":\"$dump_path\",\"updatedAt\":$(date +%s 2>/dev/null || echo 0),\"updatedBy\":\"webui\"}"
     write_atomic "$file" "$mode" "$content"
 }
 
@@ -128,14 +160,14 @@ do_get() {
     if [ -f "$LEGACY" ]; then
         package=$(tr -d '\r' < "$LEGACY" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
         if valid_package "$package"; then
-            printf '{"enabled":true,"package":"%s","source":"legacy"}\n' "$package"
+            printf '{"enabled":true,"package":"%s","dumpPath":"","source":"legacy"}\n' "$package"
             return 0
         fi
         echo '{"error":"invalid target_package"}' >&2
         return 1
     fi
 
-    printf '{"enabled":false,"package":"","source":"default"}\n'
+    printf '{"enabled":false,"package":"","dumpPath":"","source":"default"}\n'
 }
 
 do_sync() {
@@ -178,8 +210,26 @@ do_set() {
         return 2
     }
 
+    # With no third argument, preserve the active dump path so changing the
+    # package does not silently move the dump. An explicit empty argument
+    # clears the custom path and falls back to <app_data_dir>/files/dump.cs.
+    if [ "$#" -ge 3 ]; then
+        dump_path="$3"
+    else
+        dump_path=""
+        if [ -f "$CONFIG" ]; then
+            existing=$(json_from_file "$CONFIG" 2>/dev/null) || existing=""
+            dump_path=$(printf '%s' "$existing" | sed -n 's/.*"dumpPath":"\([^"]*\)".*/\1/p')
+        fi
+    fi
+
+    valid_dump_path "$dump_path" || {
+        echo "webui.sh: invalid dump path: $dump_path" >&2
+        return 2
+    }
+
     # Active config first: this is what the running module reads.
-    write_config "$CONFIG" true "$package" 0644 || {
+    write_config "$CONFIG" true "$package" "$dump_path" 0644 || {
         echo "webui.sh: cannot write active config: $CONFIG" >&2
         return 1
     }
@@ -187,7 +237,7 @@ do_set() {
     # Best-effort backup for updates. If this fails the active target is still
     # correct; report it on stderr so the UI can warn without losing the save.
     if ensure_private_dir "$(dirname "$PRIMARY_CONFIG")" &&
-       write_config "$PRIMARY_CONFIG" true "$package" 0600; then
+       write_config "$PRIMARY_CONFIG" true "$package" "$dump_path" 0600; then
         :
     else
         log "warning: active config saved, but backup could not be written: $PRIMARY_CONFIG"
@@ -197,19 +247,19 @@ do_set() {
 }
 
 do_clear() {
-    write_config "$CONFIG" false "" 0644 || {
+    write_config "$CONFIG" false "" "" 0644 || {
         echo "webui.sh: cannot write active config: $CONFIG" >&2
         return 1
     }
     if ensure_private_dir "$(dirname "$PRIMARY_CONFIG")"; then
-        write_config "$PRIMARY_CONFIG" false "" 0600 || true
+        write_config "$PRIMARY_CONFIG" false "" "" 0600 || true
     fi
     json_from_file "$CONFIG"
 }
 
 do_reset() {
     rm -f "$CONFIG" "$LEGACY" "$PRIMARY_CONFIG"
-    printf '{"enabled":false,"package":"","source":"reset"}\n'
+    printf '{"enabled":false,"package":"","dumpPath":"","source":"reset"}\n'
 }
 
 list_type_filter() {
@@ -283,6 +333,27 @@ do_path() {
         echo "webui.sh: invalid package name: $package" >&2
         return 2
     }
+
+    custom=""
+    if [ -f "$CONFIG" ]; then
+        cfg=$(json_from_file "$CONFIG" 2>/dev/null) || cfg=""
+        cfg_package=$(printf '%s' "$cfg" | sed -n 's/.*"package":"\([^"]*\)".*/\1/p')
+        custom=$(printf '%s' "$cfg" | sed -n 's/.*"dumpPath":"\([^"]*\)".*/\1/p')
+        if [ "$cfg_package" = "$package" ] && [ -n "$custom" ]; then
+            case "$custom" in
+                */) printf '%sdump.cs\n' "$custom" ;;
+                *)
+                    if [ -d "$custom" ]; then
+                        printf '%s/dump.cs\n' "$custom"
+                    else
+                        printf '%s\n' "$custom"
+                    fi
+                    ;;
+            esac
+            return 0
+        fi
+    fi
+
     printf '/data/data/%s/files/dump.cs\n' "$package"
 }
 
@@ -292,8 +363,12 @@ case "${1:-}" in
         do_get
         ;;
     set)
-        [ "$#" -eq 2 ] || { usage; exit 1; }
-        do_set "$2"
+        [ "$#" -ge 2 ] && [ "$#" -le 3 ] || { usage; exit 1; }
+        if [ "$#" -eq 3 ]; then
+            do_set "$2" "" "$3"
+        else
+            do_set "$2"
+        fi
         ;;
     clear)
         [ "$#" -eq 1 ] || { usage; exit 1; }

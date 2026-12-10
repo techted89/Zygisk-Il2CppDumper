@@ -113,6 +113,64 @@ run_script get
 check_eq "get after set exits 0" "$STATUS" "0"
 check_contains "get returns saved package" "$OUT" '"package":"com.example.game"'
 
+# --- custom dump path ---------------------------------------------------
+run_script set com.example.game /sdcard/Download/il2cpp/dump.cs
+check_eq "set with custom dump path exits 0" "$STATUS" "0"
+check_contains "set writes custom dump path" "$OUT" '"dumpPath":"/sdcard/Download/il2cpp/dump.cs"'
+run_script get
+check_contains "get returns custom dump path" "$OUT" '"dumpPath":"/sdcard/Download/il2cpp/dump.cs"'
+run_script path com.example.game
+check_eq "path prints custom file" "$OUT" "/sdcard/Download/il2cpp/dump.cs"
+
+run_script set com.example.game '/sdcard/My Games/dump.cs'
+check_contains "set preserves spaces in dump path" "$OUT" '"dumpPath":"/sdcard/My Games/dump.cs"'
+run_script path com.example.game
+check_eq "path prints spaced custom file" "$OUT" "/sdcard/My Games/dump.cs"
+
+run_script set com.example.game
+check_contains "set without path preserves custom dump path" "$OUT" '"dumpPath":"/sdcard/My Games/dump.cs"'
+
+run_script set com.example.game /sdcard/Download/
+check_contains "set accepts trailing-slash directory" "$OUT" '"dumpPath":"/sdcard/Download/"'
+run_script path com.example.game
+check_eq "path appends dump.cs to trailing-slash directory" "$OUT" "/sdcard/Download/dump.cs"
+
+mkdir -p "$TMP/existing dir"
+run_script set com.example.game "$TMP/existing dir"
+run_script path com.example.game
+check_eq "path appends dump.cs to existing directory" "$OUT" "$TMP/existing dir/dump.cs"
+
+run_script set com.example.game ''
+check_contains "set with empty path clears custom dump path" "$OUT" '"dumpPath":""'
+run_script path com.example.game
+check_eq "path falls back to default after clear" "$OUT" "/data/data/com.example.game/files/dump.cs"
+
+run_script set com.example.game "/sdcard/My Games/dump.cs"
+run_script path com.foo
+check_eq "path defaults for a non-target package" "$OUT" "/data/data/com.foo/files/dump.cs"
+
+i=0
+for bad in \
+    'relative/path' \
+    '/sdcard/../etc/passwd' \
+    '/sdcard/a"b' \
+    '/sdcard/a\b' \
+    "/$(printf 'a%.0s' $(seq 1 1024))"; do
+    i=$((i + 1))
+    run_script set com.example.game "$bad"
+    check_eq "rejects invalid dump path #$i" "$STATUS" "2"
+    run_script get
+    check_contains "invalid dump path keeps previous custom path" "$OUT" '"dumpPath":"/sdcard/My Games/dump.cs"'
+done
+
+newline_path=$(printf '/sdcard/a\012b')
+run_script set com.example.game "$newline_path"
+check_eq "rejects newline in dump path" "$STATUS" "2"
+run_script get
+check_contains "newline dump path keeps previous custom path" "$OUT" '"dumpPath":"/sdcard/My Games/dump.cs"'
+
+run_script set com.example.game "/sdcard/My Games/dump.cs"
+
 # --- invalid input is rejected without touching the active config ----------
 cat > "$TMP/bad-packages" <<EOF
 com.foo; touch $TMP/pwn
@@ -141,11 +199,19 @@ else
     ok "shell injection did not execute"
 fi
 
+run_script get
+check_contains "invalid package keeps custom dump path" "$OUT" '"dumpPath":"/sdcard/My Games/dump.cs"'
+
 run_script clear
 check_eq "clear exits 0" "$STATUS" "0"
 check_contains "clear reports disabled" "$OUT" '"enabled":false'
 check_contains "clear omits package" "$OUT" '"package":""'
 check_contains "clear writes backup disabled" "$(cat "$PRIMARY" 2>/dev/null)" '"enabled":false'
+
+printf '{"enabled":false,"package":"","dumpPath":"/sdcard/x"}' > "$MODDIR/config.json"
+run_script get
+check_eq "get handles disabled config with custom path" "$STATUS" "0"
+check_contains "get clears dump path when disabled" "$OUT" '"dumpPath":""'
 
 run_script set com.example.game
 check_eq "re-set after clear exits 0" "$STATUS" "0"
@@ -183,6 +249,11 @@ chmod 0600 "$PRIMARY"
 run_script sync
 check_eq "sync keeps explicit disable" "$STATUS" "0"
 check_contains "sync does not re-enable from backup" "$(cat "$MODDIR/config.json")" '"enabled":false'
+
+run_script set com.example.game /sdcard/Sync/dump.cs
+run_script sync
+check_contains "sync keeps custom dump path in active" "$(cat "$MODDIR/config.json")" '"dumpPath":"/sdcard/Sync/dump.cs"'
+check_contains "sync keeps custom dump path in backup" "$(cat "$PRIMARY")" '"dumpPath":"/sdcard/Sync/dump.cs"'
 
 # reset removes all overrides, including a legacy target
 run_script reset
@@ -282,6 +353,13 @@ chmod 0600 "$PRIMARY"
 run_script sync
 check_eq "sync repairs invalid active from backup" "$STATUS" "0"
 check_contains "sync repaired active package" "$(cat "$MODDIR/config.json")" "com.backup.game"
+
+# An enabled config with an invalid dump path is invalid, not a fallback.
+printf '{"enabled":true,"package":"com.example.game","dumpPath":"relative/path"}' > "$MODDIR/config.json"
+run_script get
+check_eq "get rejects invalid dump path" "$STATUS" "1"
+check_contains "get reports invalid config" "$ERR" "invalid config.json"
+run_script reset
 
 # --- syntax check the other shipped scripts --------------------------------
 for f in "$ROOT/template/magisk_module/post-fs-data.sh" \

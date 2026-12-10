@@ -37,6 +37,31 @@ bool valid_package(const std::string &pkg) {
     return segment_start != pkg.size();
 }
 
+bool valid_dump_path(const std::string &path) {
+    if (path.empty()) return true;
+    if (path.size() > 1024) return false;
+    if (path.front() != '/') return false;
+    if (path.find('\0') != std::string::npos) return false;
+    for (unsigned char c : path) {
+        if (c < 0x20 || c == 0x7F) return false;
+    }
+    // The WebUI writes this value into JSON with a shell script; rejecting
+    // quote/backslash keeps the shell parser and the C++ parser consistent.
+    if (path.find('"') != std::string::npos || path.find('\\') != std::string::npos) {
+        return false;
+    }
+    // Reject ".." path segments so a config cannot escape an intended directory.
+    size_t start = 0;
+    while (start < path.size()) {
+        const size_t end = path.find('/', start);
+        const size_t stop = (end == std::string::npos) ? path.size() : end;
+        if (stop - start == 2 && path.compare(start, 2, "..") == 0) return false;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return true;
+}
+
 std::string trim(const std::string &input) {
     size_t begin = 0;
     while (begin < input.size() &&
@@ -83,11 +108,14 @@ public:
     explicit JsonParser(const std::string &text) : text_(text) {}
 
     bool parse_target(bool &has_enabled, bool &enabled, bool &has_package,
-                      std::string &package, std::string &error) {
+                      std::string &package, bool &has_dump_path,
+                      std::string &dump_path, std::string &error) {
         has_enabled = false;
         enabled = false;
         has_package = false;
         package.clear();
+        has_dump_path = false;
+        dump_path.clear();
         error.clear();
 
         skip_ws();
@@ -131,6 +159,12 @@ public:
                     return false;
                 }
                 has_enabled = true;
+            } else if (key == "dumpPath") {
+                if (!parse_string(dump_path)) {
+                    error = "\"dumpPath\" must be a JSON string";
+                    return false;
+                }
+                has_dump_path = true;
             } else if (!skip_value(0)) {
                 error = "invalid value for unknown field \"" + key + "\"";
                 return false;
@@ -422,6 +456,7 @@ TargetConfig load_target_config(int module_dir_fd, const char *compiled_default)
     auto fail = [&](const char *source, const std::string &error) {
         cfg.enabled = false;
         cfg.package.clear();
+        cfg.dump_path.clear();
         cfg.source = source;
         cfg.error = error;
         LOGE("%s: %s", source, error.c_str());
@@ -441,15 +476,19 @@ TargetConfig load_target_config(int module_dir_fd, const char *compiled_default)
         bool has_enabled = false;
         bool enabled = false;
         bool has_package = false;
+        bool has_dump_path = false;
         std::string package;
+        std::string dump_path;
         JsonParser parser(text);
-        if (!parser.parse_target(has_enabled, enabled, has_package, package, error)) {
+        if (!parser.parse_target(has_enabled, enabled, has_package, package,
+                                 has_dump_path, dump_path, error)) {
             return fail("config-invalid", error);
         }
 
         if (has_enabled && !enabled) {
             cfg.enabled = false;
             cfg.package.clear();
+            cfg.dump_path.clear();
             cfg.source = "config";
             cfg.error = "target disabled by config.json";
             LOGI("target disabled by config.json");
@@ -460,10 +499,18 @@ TargetConfig load_target_config(int module_dir_fd, const char *compiled_default)
                         has_package ? "invalid package name" : "missing package name");
         }
 
+        if (has_dump_path && !valid_dump_path(dump_path)) {
+            return fail("config-invalid", "invalid dumpPath");
+        }
+
         cfg.enabled = true;
         cfg.package = package;
+        cfg.dump_path = dump_path;
         cfg.source = "config";
         LOGI("target package: %s (config.json)", package.c_str());
+        if (!cfg.dump_path.empty()) {
+            LOGI("dump path: %s", cfg.dump_path.c_str());
+        }
         return cfg;
     }
     if (result == ReadResult::Error) {

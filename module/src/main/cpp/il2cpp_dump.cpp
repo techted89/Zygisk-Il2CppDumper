@@ -12,6 +12,7 @@
 #include <sstream>
 #include <fstream>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "xdl.h"
 #include "log.h"
 #include "il2cpp-tabledefs.h"
@@ -343,7 +344,20 @@ void il2cpp_api_init(void *handle) {
     il2cpp_thread_attach(domain);
 }
 
-void il2cpp_dump(const char *outDir) {
+static std::string resolve_dump_path(const char *configured, const char *game_data_dir) {
+    if (configured == nullptr || configured[0] == '\0') {
+        return std::string(game_data_dir) + "/files/dump.cs";
+    }
+    std::string path(configured);
+    struct stat st {};
+    if (path.back() == '/' || (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode))) {
+        if (path.back() != '/') path.push_back('/');
+        path += "dump.cs";
+    }
+    return path;
+}
+
+void il2cpp_dump(const char *game_data_dir, const char *dump_path) {
     LOGI("dumping...");
     size_t size;
     auto domain = il2cpp_domain_get();
@@ -417,13 +431,22 @@ void il2cpp_dump(const char *outDir) {
         }
     }
     LOGI("write dump file");
-    auto outPath = std::string(outDir).append("/files/dump.cs");
+    auto outPath = resolve_dump_path(dump_path, game_data_dir);
+    LOGI("dump output: %s", outPath.c_str());
     std::ofstream outStream(outPath);
+    if (!outStream) {
+        LOGE("cannot open dump file: %s (check that the parent directory exists and is writable by the app)", outPath.c_str());
+        return;
+    }
     outStream << imageOutput.str();
     auto count = outPuts.size();
     for (int i = 0; i < count; ++i) {
         outStream << outPuts[i];
     }
     outStream.close();
-    LOGI("dump done!");
+    if (!outStream) {
+        LOGE("failed writing dump file: %s", outPath.c_str());
+        return;
+    }
+    LOGI("dump done! -> %s", outPath.c_str());
 }
