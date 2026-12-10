@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Il2CppDumper WebUI</title>
+    <link rel="stylesheet" href="./webui.css">
+</head>
+<body>
+<main class="app">
+    <header>
+        <h1>Il2CppDumper</h1>
+        <p class="subtitle">Pick one IL2CPP target package. Changing it does not require a rebuild.</p>
+    </header>
+
+    <div id="banner" class="banner" role="status">Loading...</div>
+
+    <section class="card">
+        <h2>Current target</h2>
+        <div class="rows">
+            <div class="row">
+                <span class="label">Package</span>
+                <code id="currentPackage">—</code>
+            </div>
+            <div class="row">
+                <span class="label">Source</span>
+                <span id="currentSource">—</span>
+            </div>
+            <div class="row">
+                <span class="label">Dump path</span>
+                <code id="dumpPath">—</code>
+            </div>
+            <div class="row">
+                <span class="label">Updated</span>
+                <span id="updatedAt">—</span>
+            </div>
+        </div>
+        <p class="hint">
+            The module reads the active config each time an app starts. After changing the target,
+            force-stop the game and cold-start it. The dump is written to the app's
+            <code>files/dump.cs</code>.
+        </p>
+    </section>
+
+    <section class="card">
+        <h2>Target package</h2>
+        <label for="pkgInput" class="label">Android package name</label>
+        <input id="pkgInput" type="text" inputmode="text" autocomplete="off" autocapitalize="off"
+               spellcheck="false" placeholder="com.example.game" list="packageList">
+        <datalist id="packageList"></datalist>
+
+        <div class="picker-row">
+            <label class="check">
+                <input type="checkbox" id="includeSystem">
+                Include system apps
+            </label>
+            <span id="appCount" class="muted">—</span>
+        </div>
+
+        <div class="actions">
+            <button id="saveTarget" type="button" class="primary">Save target</button>
+            <button id="refreshList" type="button" class="secondary">Refresh list</button>
+            <button id="disableTarget" type="button" class="danger">Disable target</button>
+            <button id="forceStop" type="button" class="secondary">Force-stop target</button>
+        </div>
+
+        <div id="message" class="message" role="status" aria-live="polite">Loading...</div>
+    </section>
+
+    <section class="card">
+        <h2>Paths</h2>
+        <div class="rows">
+            <div class="row">
+                <span class="label">Active config</span>
+                <code id="activeConfig">—</code>
+            </div>
+            <div class="row">
+                <span class="label">Update backup</span>
+                <code id="backupConfig">—</code>
+            </div>
+            <div class="row">
+                <span class="label">Module</span>
+                <code id="modulePath">—</code>
+            </div>
+        </div>
+    </section>
+
+    <section id="noBridge" class="card warning hidden">
+        <h2>No root WebUI bridge</h2>
+        <p>
+            This page must be opened from the module's WebUI in KernelSU/APatch/FolkPatch
+         (or a compatible WebUI host on Magisk, such as KsuWebUIStandalone or MMRL). A
+         normal browser cannot use the module's root bridge.
+        </p>
+        <p class="hint">Manual setup from a root shell:</p>
+        <pre id="manualCommands"></pre>
+    </section>
+
+    <footer>
+        <p class="muted">
+            One package at a time. To switch targets, save the new package and restart the app.
+        </p>
+    </footer>
+</main>
+<script src="./bridge.js"></script>
+<script src="./webui.js"></script>
+</body>
+</html>

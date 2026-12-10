@@ -1,19 +1,22 @@
+#include <cerrno>
 #include <cstring>
+#include <string>
 #include <thread>
+
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-#include <cinttypes>
-#include "hack.h"
-#include "zygisk.hpp"
+
+#include "config.h"
 #include "game.h"
+#include "hack.h"
 #include "log.h"
+#include "zygisk.hpp"
 
 using zygisk::Api;
 using zygisk::AppSpecializeArgs;
-using zygisk::ServerSpecializeArgs;
 
 class MyModule : public zygisk::ModuleBase {
 public:
@@ -23,57 +26,115 @@ public:
     }
 
     void preAppSpecialize(AppSpecializeArgs *args) override {
+        if (api == nullptr || env == nullptr) {
+            LOGE("Zygisk API/JNI not available");
+            return;
+        }
+
         auto package_name = env->GetStringUTFChars(args->nice_name, nullptr);
         auto app_data_dir = env->GetStringUTFChars(args->app_data_dir, nullptr);
+        if (package_name == nullptr || app_data_dir == nullptr) {
+            LOGE("failed to read app specialize args");
+            if (package_name != nullptr) {
+                env->ReleaseStringUTFChars(args->nice_name, package_name);
+            }
+            if (app_data_dir != nullptr) {
+                env->ReleaseStringUTFChars(args->app_data_dir, app_data_dir);
+            }
+            api->setOption(zygisk::Option::DLCLOSE_MODULE_LIBRARY);
+            return;
+        }
+
         preSpecialize(package_name, app_data_dir);
+
         env->ReleaseStringUTFChars(args->nice_name, package_name);
         env->ReleaseStringUTFChars(args->app_data_dir, app_data_dir);
     }
 
     void postAppSpecialize(const AppSpecializeArgs *) override {
-        if (enable_hack) {
-            std::thread hack_thread(hack_prepare, game_data_dir, data, length);
-            hack_thread.detach();
-        }
+        if (!enable_hack) return;
+
+        std::thread hack_thread(hack_prepare, game_data_dir.c_str(), data, length);
+        hack_thread.detach();
     }
 
 private:
-    Api *api;
-    JNIEnv *env;
-    bool enable_hack;
-    char *game_data_dir;
-    void *data;
-    size_t length;
+    Api *api = nullptr;
+    JNIEnv *env = nullptr;
+
+    bool enable_hack = false;
+    std::string game_data_dir;
+    void *data = nullptr;
+    size_t length = 0;
 
     void preSpecialize(const char *package_name, const char *app_data_dir) {
-        if (strcmp(package_name, GamePackageName) == 0) {
-            LOGI("detect game: %s", package_name);
-            enable_hack = true;
-            game_data_dir = new char[strlen(app_data_dir) + 1];
-            strcpy(game_data_dir, app_data_dir);
+        const int module_dir_fd = api->getModuleDir();
+        const TargetConfig target =
+                load_target_config(module_dir_fd, DEFAULT_PACKAGE_NAME);
 
-#if defined(__i386__)
-            auto path = "zygisk/armeabi-v7a.so";
-#endif
-#if defined(__x86_64__)
-            auto path = "zygisk/arm64-v8a.so";
-#endif
-#if defined(__i386__) || defined(__x86_64__)
-            int dirfd = api->getModuleDir();
-            int fd = openat(dirfd, path, O_RDONLY);
-            if (fd != -1) {
-                struct stat sb{};
-                fstat(fd, &sb);
-                length = sb.st_size;
-                data = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
-                close(fd);
-            } else {
-                LOGW("Unable to open arm file");
-            }
-#endif
-        } else {
+        if (!target.enabled || target.package.empty() ||
+            strcmp(package_name, target.package.c_str()) != 0) {
+            LOGD("skip %s (target: %s)", package_name,
+                 target.enabled ? target.package.c_str() : "<disabled>");
+            if (module_dir_fd >= 0) close(module_dir_fd);
             api->setOption(zygisk::Option::DLCLOSE_MODULE_LIBRARY);
+            return;
         }
+
+        LOGI("detect game: %s (source: %s)", package_name, target.source.c_str());
+
+        enable_hack = true;
+        game_data_dir = app_data_dir;
+
+        // On 32-bit x86/x86_64 the app may execute ARM code through a native
+        // bridge; load the matching arm library from the module directory for
+        // that path. On ARM/aarch64 the module's own ABI loads libil2cpp
+        // directly, so no extra mapping is needed.
+        const char *arm_lib = nullptr;
+#if defined(__i386__)
+        arm_lib = "zygisk/armeabi-v7a.so";
+#elif defined(__x86_64__)
+        arm_lib = "zygisk/arm64-v8a.so";
+#endif
+
+        if (arm_lib != nullptr) {
+            if (module_dir_fd < 0) {
+                LOGE("missing module dir fd; cannot load %s", arm_lib);
+                enable_hack = false;
+                return;
+            }
+
+            int fd = openat(module_dir_fd, arm_lib, O_RDONLY | O_CLOEXEC);
+            if (fd < 0) {
+                LOGW("Unable to open %s: %s", arm_lib, std::strerror(errno));
+                close(module_dir_fd);
+                enable_hack = false;
+                return;
+            }
+
+            struct stat sb {};
+            if (fstat(fd, &sb) != 0 || sb.st_size <= 0) {
+                LOGW("Unable to stat %s", arm_lib);
+                close(fd);
+                close(module_dir_fd);
+                enable_hack = false;
+                return;
+            }
+
+            length = static_cast<size_t>(sb.st_size);
+            data = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
+            close(fd);
+            if (data == MAP_FAILED) {
+                LOGW("Unable to mmap %s", arm_lib);
+                data = nullptr;
+                length = 0;
+                close(module_dir_fd);
+                enable_hack = false;
+                return;
+            }
+        }
+
+        if (module_dir_fd >= 0) close(module_dir_fd);
     }
 };
 

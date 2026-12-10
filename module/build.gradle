@@ -75,6 +75,18 @@ afterEvaluate {
                     Files.move(srcPath, dstPath)
                 }
                 new File("$magiskDir/lib").deleteDir()
+
+                // Make every helper script executable inside the flashable zip
+                // and fail early if the WebUI entry point is missing.
+                fileTree("$magiskDir") {
+                    include "**/*.sh"
+                }.each { f ->
+                    f.setExecutable(true, false)
+                }
+
+                if (!file("$magiskDir/webroot/index.html").exists()) {
+                    throw new GradleException("webroot/index.html is missing from the module template")
+                }
             }
         }
 
